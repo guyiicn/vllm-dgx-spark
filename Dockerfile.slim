@@ -1,0 +1,40 @@
+# Stage 1: Builder
+FROM nvcr.io/nvidia/cuda:13.0.1-cudnn-devel-ubuntu24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV TORCH_CUDA_ARCH_LIST="12.1a"
+ENV TRITON_PTXAS_PATH=/usr/local/cuda/bin/ptxas
+ENV MAX_JOBS=16
+ENV VLLM_TARGET_DEVICE=cuda
+
+RUN apt-get update && apt-get install -y --no-install-recommends     python3.12 python3.12-venv python3.12-dev python3-pip     cmake ninja-build build-essential git     && rm -rf /var/lib/apt/lists/*
+
+RUN python3.12 -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
+RUN pip install --no-cache-dir torch==2.9.0 torchvision==0.24.0 torchaudio==2.9.0 --index-url https://download.pytorch.org/whl/cu130
+RUN pip install --no-cache-dir 'transformers>=4.56.0' 'tokenizers>=0.21.1'
+RUN pip install --no-cache-dir cmake ninja pybind11 setuptools wheel setuptools_scm
+
+COPY vllm /build/vllm
+WORKDIR /build/vllm
+RUN pip install --no-cache-dir --no-build-isolation .
+
+# Stage 2: Runtime (smaller)
+FROM nvcr.io/nvidia/cuda:13.0.1-cudnn-runtime-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV VLLM_ALLOW_RUNTIME_LORA_UPDATING=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends     python3.12 python3.12-venv     && rm -rf /var/lib/apt/lists/*
+
+# Copy only the venv from builder
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /workspace
+EXPOSE 8000
+
+ENTRYPOINT ["python", "-m", "vllm.entrypoints.openai.api_server"]
+CMD ["--help"]
